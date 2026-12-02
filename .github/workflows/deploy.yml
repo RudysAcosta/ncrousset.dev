@@ -1,0 +1,59 @@
+# Copiar a .github/workflows/deploy.yml en el repo RudysAcosta/ncrousset.dev
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # necesario para OIDC
+  contents: read
+
+concurrency:
+  group: deploy-ncrousset-dev
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-2
+  INSTANCE_ID: i-06f2796860f0e7f77          # servidor-personal
+  SSM_DOCUMENT: Deploy-ncrousset-dev
+  ROLE_ARN: arn:aws:iam::835926590732:role/GitHubActions-Deploy-ncrousset-dev
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://ncrousset.dev
+    steps:
+      - name: Credenciales AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy por SSM
+        run: |
+          CID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "$SSM_DOCUMENT" \
+            --comment "GitHub Actions ${GITHUB_SHA::7}" \
+            --query Command.CommandId --output text)
+          echo "CommandId: $CID"
+          for i in $(seq 1 60); do
+            sleep 5
+            STATUS=$(aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$STATUS" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" \
+            --query StandardOutputContent --output text
+          echo "Estado: $STATUS"
+          [ "$STATUS" = "Success" ] || { aws ssm get-command-invocation --command-id "$CID" --instance-id "$INSTANCE_ID" --query StandardErrorContent --output text; exit 1; }
+
+      - name: Verificar sitio
+        run: |
+          code=$(curl -s -o /dev/null -w '%{http_code}' https://ncrousset.dev/)
+          echo "https://ncrousset.dev -> $code"
+          [ "$code" = "200" ]
